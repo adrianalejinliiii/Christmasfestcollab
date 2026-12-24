@@ -1,0 +1,135 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Family Feast</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:430px;background:#FAF9F6;color:#222;font:18px/1.4 -apple-system,system-ui,sans-serif;padding:0 14px calc(90px + env(safe-area-inset-bottom))}
+h1{font:700 24px ui-rounded,system-ui;margin:0;flex:1}h2{font-size:19px;margin:0}
+button,input,textarea{font:inherit;color:inherit;min-height:48px;border:2px solid #555;border-radius:10px;background:#fff;padding:8px 12px}
+input,textarea{width:100%}textarea{min-height:140px}
+.go{background:#1F6B3A;border-color:#1F6B3A;color:#fff;width:100%;font-weight:700}
+header,.row{display:flex;gap:8px;align-items:center}header{padding:calc(12px + env(safe-area-inset-top)) 0 12px}.row>.grow{flex:1;min-width:0}
+.card{background:#fff;border:1px solid #bbb;border-radius:12px;padding:12px;margin:10px 0}
+.item{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;margin:6px 0}
+.badge{border-radius:8px;padding:2px 8px;font-weight:700;white-space:nowrap;align-self:center}
+.buy{background:#eee}.part{background:#FFE2A8}.ok{background:#CDEBD3}
+small{font-size:17px;color:#555;display:block}summary{min-height:48px;padding:12px 0;font-weight:700}
+nav{position:fixed;bottom:0;left:0;right:0;max-width:430px;margin:auto;display:flex;gap:8px;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:#FAF9F6;border-top:1px solid #bbb}
+nav button{flex:1}.on{background:#222;color:#fff}
+#sheet,#toast{position:fixed;left:0;right:0;max-width:430px;margin:auto}
+#sheet{bottom:0;background:#fff;border-top:3px solid #222;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));z-index:2;max-height:90vh;overflow:auto}
+#sheet button{margin-top:8px}#toast{bottom:90px;background:#222;color:#fff;border-radius:12px;padding:10px;z-index:1}
+[hidden]{display:none!important}
+</style></head><body>
+<header><h1>Family Feast</h1><button onclick="share()">Share</button><button onclick="info()" aria-label="Meal info">Info</button></header>
+<p id="status" role="status"></p><main></main>
+<div id="sheet" hidden></div><div id="toast" class="row" hidden></div><nav></nav>
+<script src="config.js"></script>
+<script>
+const $=s=>document.querySelector(s), uid=()=>crypto.randomUUID();
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let code=new URLSearchParams(location.search).get('m');
+if(!code){code=uid().replace(/-/g,'');try{history.replaceState(0,'','?m='+code)}catch{}}
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+let ops=load('ops'+code,[]),queue=load('q'+code,[]),me=load('name',''),tab='add',mode='',draft=null,openDish={},sending=false;
+if(!me){me=(prompt('What should we call you? (e.g. Mom)')||'').trim();if(me)save('name',me);else me='Guest'}
+
+async function rpc(fn,args){const r=await fetch(SUPABASE_URL+'/rest/v1/rpc/'+fn,{method:'POST',headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify(args)});if(!r.ok)throw Error(r.status);const t=await r.text();return t?JSON.parse(t):null}
+async function sync(){if(sending)return;sending=true;try{
+ while(queue.length){const {id,...body}=queue[0];await rpc('push',{p_code:code,p_id:id,p_body:body});queue.shift();save('q'+code,queue)}
+ const got=await rpc('pull',{p_code:code}),all=got.concat(queue.filter(q=>!got.some(o=>o.id==q.id)));
+ $('#status').textContent='';if(JSON.stringify(all)!=JSON.stringify(ops)){ops=all;save('ops'+code,ops);if(!(tab=='add'&&(mode||draft)))render()}
+}catch{$('#status').textContent='Waiting to sync. Keep this page open.'}sending=false}
+function send(o){if(state().archived&&o.t!='archive'){alert('This meal is archived.');return}
+ o={id:uid(),by:me,...o};ops.push(o);queue.push(o);save('ops'+code,ops);save('q'+code,queue);render();sync();return o.id}
+
+function state(){const voided=new Set(ops.filter(o=>o.t=='void').map(o=>o.ref)),s={dishes:{},buys:{},pantry:{},merged:{},archived:false};
+ for(const o of ops){if(voided.has(o.id))continue;const d=s.dishes[o.dish];
+  if(o.t=='dish')s.dishes[o.id]={...o,cur:o.servings};
+  if(o.t=='serv'&&d)d.cur=o.n;
+  if(o.t=='items'&&d)d.items=d.items.filter((_,i)=>i!=o.drop);
+  if(o.t=='del')delete s.dishes[o.dish];
+  if(o.t=='buy')(s.buys[o.k]??=[]).push(o);
+  if(o.t=='pantry')(s.pantry[o.k]??=[]).push(o);
+  if(o.t=='merge')s.merged[o.name]=o.v;
+  if(o.t=='archive')s.archived=o.v}
+ return s}
+
+const UNITS={clove:'clove cloves',tbsp:'tbsp tablespoon tablespoons',tsp:'tsp teaspoon teaspoons',cup:'cup cups',lb:'lb lbs pound pounds',oz:'oz ounce ounces',g:'g gram grams',kg:'kg',ml:'ml',l:'l liter liters litre litres',head:'head heads',can:'can cans',stick:'stick sticks',bunch:'bunch bunches',pinch:'pinch'};
+const WORDS={a:1,an:1,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,twelve:12,half:.5};
+const FR={'½':' 1/2','¼':' 1/4','¾':' 3/4','⅓':' 1/3','⅔':' 2/3'};
+const num=s=>s.trim().split(/\s+/).reduce((a,p)=>{const [x,y]=p.split('/');return a+(y?x/y:+x)},0);
+const single=w=>/(ss|us|asparagus|molasses)$/.test(w)?w:w.replace(/ies$/,'y').replace(/leaves$/,'leaf').replace(/(tomato|potato)es$/,'$1').replace(/s$/,'');
+function parse(line){let s=line.toLowerCase().replace(/[½¼¾⅓⅔]/g,c=>FR[c]).replace(/\(.*?\)/g,'').replace(/^.*?\b(needs?|uses?)\b/,'').replace(/^[\s•*-]+|\.$/g,'').replace(/^(and )/,'').trim();
+ if(!s||/^(chopped|diced|minced|sliced|peeled|divided|melted|softened|to taste)\b/.test(s))return null;
+ let q=null;const N='(\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d*\\.?\\d+)';
+ let m=s.match(RegExp('^'+N+'(?:\\s*(?:-|–|to)\\s*'+N+')?\\s*'));
+ if(m){q=num(m[2]||m[1]);s=s.slice(m[0].length)}
+ else if(m=s.match(/^(a|an|one|two|three|four|five|six|seven|eight|nine|ten|twelve|half)\s+(an? )?/)){q=WORDS[m[1]];s=s.slice(m[0].length)}
+ let unit='';const first=s.split(' ')[0].replace('.','');
+ for(const u in UNITS)if(UNITS[u].split(' ').includes(first)){unit=u;s=s.slice(s.split(' ')[0].length).trim();break}
+ s=s.replace(/^of /,'').replace(/\s*\bto taste\b/,'').trim();
+ const name=s.split(' ').map((w,i,a)=>i==a.length-1?single(w):w).join(' ');
+ return {name,q,unit,aisle:aisle(name),raw:line.trim(),check:!name||/\d/.test(name)}}
+function aisle(n){const has=r=>RegExp('\\b('+r+')(es|s)?\\b').test(n);
+ if(has('bell pepper|green bean'))return 'Produce';
+ if(has('broth|stock|powder|sauce|oil|dried|salt|pepper|flour|sugar|vinegar|spice|cinnamon|paprika|peanut butter'))return 'Pantry & Spices';
+ if(has('chicken|turkey|beef|pork|ham|lamb|sausage|bacon|fish|salmon|shrimp|mussel'))return 'Meat & Seafood';
+ if(has('milk|butter|cream|cheese|egg|yogurt|parmesan|mozzarella'))return 'Dairy & Eggs';
+ if(has('garlic|onion|lemon|lime|potato|tomato|carrot|celery|apple|orange|herb|parsley|rosemary|thyme|sage|basil|lettuce|spinach|mushroom|squash|ginger'))return 'Produce';
+ return 'Bakery & Other'}
+
+function list(s){const m={};for(const d of Object.values(s.dishes))for(const i of d.items){const k=i.name+'::'+i.unit,x=m[k]??={k,name:i.name,unit:i.unit,aisle:i.aisle,need:0,src:[]};
+  const q=i.q==null?0:i.q*d.cur/d.servings;x.need+=q;x.src.push(d.name+(q?' ('+fmt(q)+')':''))}
+ return Object.values(m).map(x=>{x.asNeeded=!x.need;x.need=x.asNeeded?1:round(x.need,x.unit);
+  x.bought=(s.buys[x.k]||[]).reduce((a,o)=>a+o.q,0);x.have=(s.pantry[x.k]||[]).reduce((a,o)=>a+o.q,0);
+  x.left=Math.max(0,round(x.need-x.bought-x.have,x.unit));return x})}
+const round=(q,u)=>['','clove','head','can'].includes(u)?Math.ceil(q-.001):Math.round(q*100)/100;
+const fmt=q=>+q.toFixed(2);
+const amt=(x,q)=>x.asNeeded?'as needed':fmt(q)+(x.unit?' '+x.unit+(q>1&&/^(clove|cup|head|can|stick)$/.test(x.unit)?'s':''):'');
+const title=n=>n.charAt(0).toUpperCase()+n.slice(1);
+
+function render(){const s=state();
+ $('nav').innerHTML=[['add','Add Dishes'],['shop','Shop List']].map(([t,l])=>`<button class="${tab==t?'on':''}" onclick="tab='${t}';render()">${l}</button>`).join('');
+ $('main').innerHTML=(s.archived?'<p class="badge ok">Archived. Read only.</p>':'')+(tab=='add'?addView(s):shopView(s))}
+function addView(s){let h='';
+ if(draft)h+=`<div class="card"><h2>Check your dish</h2>Dish name<input value="${esc(draft.name)}" oninput="draft.name=this.value">Servings<input type="number" inputmode="numeric" min="1" value="${draft.servings}" oninput="draft.servings=+this.value">
+ ${draft.items.map((i,n)=>`<div class="row card ${i.check?'part':''}"><span class="grow">${i.q??''} ${i.unit} ${esc(i.name)}${i.check?'<small>Please check this line</small>':''}</span><button onclick="draft.items.splice(${n},1);render()">Remove</button></div>`).join('')}
+ <button class="go" onclick="addDish()">Add to Feast</button><button onclick="draft=null;render()">Back to edit</button></div>`;
+ else{h+=['Paste Recipe','From a Photo','Speak / Type'].map((l,n)=>`<p><button class="go" onclick="mode=${n+1};render()">${l}</button></p>`).join('');
+  if(mode)h+=(mode==2?'<p>1. Open your photo.<br>2. Press and hold the words, then tap Copy.<br>3. Paste below.</p>':mode==3?'<p>Tap the box, then the microphone on your keyboard. Say: “6 cloves of garlic, 2 tbsp olive oil, 1 lemon”.</p>':'<p>Paste the ingredients below.</p>')+`<textarea id="txt" aria-label="Ingredients"></textarea><button class="go" onclick="review()">Check Ingredients</button>`}
+ const ds=Object.entries(s.dishes);if(!ds.length&&!draft)h+='<p>No dishes yet.</p><button onclick="sample()">Load sample dinner</button>';
+ return h+ds.map(([id,d])=>`<div class="card"><h2>${esc(d.name)}</h2><small>Added by ${esc(d.by)}</small><div class="row"><button onclick="serv('${id}',${d.cur-1})" aria-label="Fewer servings">−</button><span class="grow" style="text-align:center">${d.cur} servings</span><button onclick="serv('${id}',${d.cur+1})" aria-label="More servings">+</button></div>
+ <details ${openDish[id]?'open':''} ontoggle="openDish['${id}']=this.open"><summary>Ingredients</summary>${d.items.map((i,n)=>`<div class="row"><span class="grow">${i.q==null?'':fmt(i.q*d.cur/d.servings)} ${esc(i.unit+' '+i.name)}</span><button onclick="send({t:'items',dish:'${id}',drop:${n}})">Remove</button></div>`).join('')}<button onclick="if(confirm('Delete this dish?'))send({t:'del',dish:'${id}'})">Delete dish</button></details></div>`).join('')}
+function review(){const items=$('#txt').value.split(/[\n;,]+/).map(parse).filter(Boolean);if(!items.length)return alert('Please add at least one ingredient.');draft={name:'New dish',servings:4,items};render()}
+function addDish(){if(!draft.items.length||draft.servings<1)return alert('Add an ingredient and at least 1 serving.');const d=draft;draft=null;mode='';send({t:'dish',name:d.name,servings:d.servings,items:d.items})}
+function serv(id,n){if(n>0)send({t:'serv',dish:id,n})}
+function sample(){[['Roast Chicken','1 chicken\n5 cloves garlic\n2 tbsp olive oil\n1 lemon'],['Garlic Gravy','15 cloves garlic\n2 cups chicken broth\n2 tbsp flour'],['Mashed Potatoes','3 lb potatoes\n4 tbsp butter\n1 cup milk']].forEach(([name,t])=>send({t:'dish',name,servings:4,items:t.split('\n').map(parse)}));send({t:'buy',k:'garlic::clove',q:15})}
+
+function shopView(s){const all=list(s),row=x=>{const [c,l]=!x.left?['ok',x.bought?'Done':'In Pantry']:x.bought||x.have?['part',x.asNeeded?'To buy':fmt(x.left)+' left']:['buy',amt(x,x.need)];
+  return `<button class="item" data-k="${esc(x.k)}" onclick="sheet(this.dataset.k)"><span>${esc(title(x.name))}<small>${esc(x.src.join(', '))}</small>${x.bought&&x.left?`<small>${fmt(x.bought)}/${fmt(x.need)} bought, ${esc(s.buys[x.k].at(-1).by)}</small>`:''}</span><span class="badge ${c}">${l}</span></button>`};
+ const group=(t,a,open)=>a.length?`<details ${open?'open':''}><summary>${t} (${a.length})</summary>${blocks(a)}</details>`:'';
+ const blocks=a=>[...new Set(a.map(x=>x.name))].map(name=>{const g=a.filter(x=>x.name==name);if(g.length<2)return row(g[0]);const on=s.merged[name];
+  return `<div class="card">${on?`<h2>${esc(title(name))}: ${g.map(x=>amt(x,x.left)).join(' + ')}</h2>`:''}${g.map(row).join('')}<button data-n="${esc(name)}" onclick="send({t:'merge',name:this.dataset.n,v:${!on}})">${on?'Keep Separate':'Combine?'}</button></div>`}).join('');
+ return `<p><button class="go" onclick="copyList()">Copy List as Text</button></p>`+(all.length?'':'<p>Add a dish to start your list.</p>')+
+ ['Produce','Meat & Seafood','Dairy & Eggs','Pantry & Spices','Bakery & Other'].map(a=>group(a,all.filter(x=>x.left&&x.aisle==a),1)).join('')+
+ group('Bought',all.filter(x=>!x.left&&x.bought))+group('In Pantry',all.filter(x=>!x.left&&!x.bought))}
+
+let cur,n;
+function sheet(k){cur=list(state()).find(x=>x.k==k);n=cur.left;draw()}
+function draw(){const x=cur,el=$('#sheet');el.hidden=false;
+ el.innerHTML=`<h2>${esc(title(x.name))}: ${x.left?'need '+amt(x,x.left)+(x.bought||x.have?' left':''):'all set'}</h2>`+(x.left?
+ (x.asNeeded?'':`<div class="row">${[[.25,'1/4'],[.5,'1/2'],[1,'All ('+fmt(x.left)+')']].map(([f,l])=>`<button class="grow" onclick="n=round(cur.left*${f},cur.unit);draw()">${l}</button>`).join('')}</div>
+ <div class="row"><button onclick="n=Math.max(0,n-1);draw()">−</button><input class="grow" type="number" inputmode="decimal" aria-label="Amount" value="${n}" oninput="n=+this.value;$('#mark').textContent='Mark '+n+' Bought'"><button onclick="n=Math.min(cur.left,n+1);draw()">+</button></div>`)+
+ `<button class="go" id="mark" onclick="mark('buy')">Mark ${x.asNeeded?'as':n} Bought</button><button class="go" style="background:#555;border-color:#555" onclick="mark('pantry')">Move to In Pantry</button>`:'')+
+ (x.bought||x.have?'<button style="width:100%" onclick="undoLast()">Undo last change</button>':'')+'<button style="width:100%" onclick="$(\'#sheet\').hidden=true">Close</button>'}
+function mark(t){const q=Math.min(n,cur.left);if(!(q>0))return;$('#sheet').hidden=true;const id=send({t,k:cur.k,q});if(id)toast(id)}
+function undoLast(){const s=state(),last=[...(s.buys[cur.k]||[]),...(s.pantry[cur.k]||[])].sort((a,b)=>ops.findIndex(o=>o.id==a.id)-ops.findIndex(o=>o.id==b.id)).at(-1);$('#sheet').hidden=true;send({t:'void',ref:last.id})}
+let timer;function toast(ref){const t=$('#toast');t.hidden=false;t.innerHTML='<span class="grow">Saved</span><button>Undo</button>';t.lastChild.onclick=()=>{t.hidden=true;send({t:'void',ref})};clearTimeout(timer);timer=setTimeout(()=>t.hidden=true,5000)}
+
+async function copy(text){try{await navigator.clipboard.writeText(text);alert('Copied.')}catch{prompt('Copy this:',text)}}
+function share(){copy(location.href)}
+function copyList(){const s=state(),m=new Map();for(const x of list(s).filter(x=>x.left)){const k=s.merged[x.name]?x.name:x.k;m.set(k,m.has(k)?m.get(k)+' + '+amt(x,x.left):'- '+title(x.name)+': '+amt(x,x.left))}copy([...m.values()].join('\n'))}
+function info(){const a=state().archived;if(confirm(a?'Reopen this meal?':'Archive this meal? It becomes read only.'))send({t:'archive',v:!a})}
+render();sync();setInterval(sync,4000);
+</script></body></html>
