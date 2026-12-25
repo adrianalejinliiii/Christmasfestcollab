@@ -47,7 +47,8 @@ function state(){const voided=new Set(ops.filter(o=>o.t=='void').map(o=>o.ref)),
  for(const o of ops){if(voided.has(o.id))continue;const d=s.dishes[o.dish];
   if(o.t=='dish')s.dishes[o.id]={...o,cur:o.servings};
   if(o.t=='serv'&&d)d.cur=o.n;
-  if(o.t=='items'&&d)d.items=d.items.filter((_,i)=>i!=o.drop);
+  if(o.t=='rename'&&d)d.name=o.name;
+  if(o.t=='items'&&d){d.items=[...d.items];if(o.add)d.items.push(o.add);else if(o.item)d.items[o.i]=o.item;else d.items.splice(o.drop,1)}
   if(o.t=='del')delete s.dishes[o.dish];
   if(o.t=='buy')(s.buys[o.k]??=[]).push(o);
   if(o.t=='pantry')(s.pantry[o.k]??=[]).push(o);
@@ -60,8 +61,12 @@ const WORDS={a:1,an:1,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,ni
 const FR={'½':' 1/2','¼':' 1/4','¾':' 3/4','⅓':' 1/3','⅔':' 2/3'};
 const num=s=>s.trim().split(/\s+/).reduce((a,p)=>{const [x,y]=p.split('/');return a+(y?x/y:+x)},0);
 const single=w=>/(ss|us|asparagus|molasses)$/.test(w)?w:w.replace(/ies$/,'y').replace(/leaves$/,'leaf').replace(/(tomato|potato)es$/,'$1').replace(/s$/,'');
-function parse(line){let s=line.toLowerCase().replace(/[½¼¾⅓⅔]/g,c=>FR[c]).replace(/\(.*?\)/g,'').replace(/^.*?\b(needs?|uses?)\b/,'').replace(/^[\s•*-]+|\.$/g,'').replace(/^(and )/,'').trim();
- if(!s||/^(chopped|diced|minced|sliced|peeled|divided|melted|softened|to taste)\b/.test(s))return null;
+const PREP=/\b((finely|roughly|coarsely|thinly|thickly|freshly|lightly)\s+)?(chopped|diced|minced|sliced|halved|quartered|peeled|divided|melted|softened|grated|rinsed|drained|trimmed|cubed|seeded|cored|beaten)\b|\b(finely|roughly|coarsely|thinly|at room temperature|room temperature|to taste|for serving|optional)\b/g;
+const VOL={tsp:1,tbsp:3,cup:48,ml:.202884,l:202.884},WT={g:1,oz:28.3495,lb:453.592,kg:1000};
+const fam=u=>u in VOL?VOL:u in WT?WT:null;
+const conv=(q,a,b)=>a&&b&&a!=b?q*fam(a)[a]/fam(b)[b]:q;
+function parse(line){let s=line.toLowerCase().replace(/[½¼¾⅓⅔]/g,c=>FR[c]).replace(/\(.*?\)/g,'').replace(/\btable[\s-]?spoon(s|ful|fuls)?\b/g,'tbsp').replace(/\btea[\s-]?spoon(s|ful|fuls)?\b/g,'tsp').replace(/^.*?\b(needs?|uses?)\b/,'').replace(/^[\s•*-]+|\.$/g,'').replace(/\b(cut|torn) (in|into)\b.*$/,'').replace(PREP,'').replace(/\s+/g,' ').trim().replace(/^((and|&|then)\b\s*)+|(\s*\b(and|&|then))+$/g,'').trim();
+ if(!s||/^(crushed|shredded|into .*)$/.test(s))return null;
  let q=null;const N='(\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d*\\.?\\d+)';
  let m=s.match(RegExp('^'+N+'(?:\\s*(?:-|–|to)\\s*'+N+')?\\s*'));
  if(m){q=num(m[2]||m[1]);s=s.slice(m[0].length)}
@@ -79,11 +84,11 @@ function aisle(n){const has=r=>RegExp('\\b('+r+')(es|s)?\\b').test(n);
  if(has('garlic|onion|lemon|lime|potato|tomato|carrot|celery|apple|orange|herb|parsley|rosemary|thyme|sage|basil|lettuce|spinach|mushroom|squash|ginger'))return 'Produce';
  return 'Bakery & Other'}
 
-function list(s){const m={};for(const d of Object.values(s.dishes))for(const i of d.items){const k=i.name+'::'+i.unit,x=m[k]??={k,name:i.name,unit:i.unit,aisle:i.aisle,need:0,src:[]};
-  const q=i.q==null?0:i.q*d.cur/d.servings;x.need+=q;x.src.push(d.name+(q?' ('+fmt(q)+')':''))}
- return Object.values(m).map(x=>{x.asNeeded=!x.need;x.need=x.asNeeded?1:round(x.need,x.unit);
-  x.bought=(s.buys[x.k]||[]).reduce((a,o)=>a+o.q,0);x.have=(s.pantry[x.k]||[]).reduce((a,o)=>a+o.q,0);
-  x.left=Math.max(0,round(x.need-x.bought-x.have,x.unit));return x})}
+function list(s){const m={};for(const d of Object.values(s.dishes))for(const i of d.items){const f=fam(i.unit),k=i.name+'::'+(f==VOL?'vol':f==WT?'wt':i.unit),x=m[k]??={k,name:i.name,unit:i.unit,aisle:i.aisle,parts:[]};
+  if(f&&f[i.unit]>f[x.unit])x.unit=i.unit;x.parts.push({d:d.name,u:i.unit,q:i.q==null?0:i.q*d.cur/d.servings})}
+ return Object.values(m).map(x=>{let need=0;x.src=x.parts.map(p=>{need+=conv(p.q,p.u,x.unit);return p.d+(p.q?' ('+fmt(p.q)+(fam(p.u)?' '+p.u:'')+')':'')});
+  x.asNeeded=!need;x.need=x.asNeeded?1:round(need,x.unit);const sum=a=>(a||[]).reduce((t,o)=>t+conv(o.q,o.u,x.unit),0);
+  x.bought=sum(s.buys[x.k]);x.have=sum(s.pantry[x.k]);x.left=Math.max(0,round(x.need-x.bought-x.have,x.unit));return x})}
 const round=(q,u)=>['','clove','head','can'].includes(u)?Math.ceil(q-.001):Math.round(q*100)/100;
 const fmt=q=>+q.toFixed(2);
 const amt=(x,q)=>x.asNeeded?'as needed':fmt(q)+(x.unit?' '+x.unit+(q>1&&/^(clove|cup|head|can|stick)$/.test(x.unit)?'s':''):'');
@@ -94,13 +99,13 @@ function render(){const s=state();
  $('main').innerHTML=(s.archived?'<p class="badge ok">Archived. Read only.</p>':'')+(tab=='add'?addView(s):shopView(s))}
 function addView(s){let h='';
  if(draft)h+=`<div class="card"><h2>Check your dish</h2>Dish name<input value="${esc(draft.name)}" oninput="draft.name=this.value">Servings<input type="number" inputmode="numeric" min="1" value="${draft.servings}" oninput="draft.servings=+this.value">
- ${draft.items.map((i,n)=>`<div class="row card ${i.check?'part':''}"><span class="grow">${i.q??''} ${i.unit} ${esc(i.name)}${i.check?'<small>Please check this line</small>':''}</span><button onclick="draft.items.splice(${n},1);render()">Remove</button></div>`).join('')}
- <button class="go" onclick="addDish()">Add to Feast</button><button onclick="draft=null;render()">Back to edit</button></div>`;
+ ${draft.items.map((i,n)=>`<div class="row card ${i.check?'part':''}"><span class="grow">${i.q??''} ${i.unit} ${esc(i.name)}${i.check?'<small>Please check this line</small>':''}</span><button onclick="edit(null,${n})">Edit</button><button onclick="draft.items.splice(${n},1);render()">Remove</button></div>`).join('')}
+ <button onclick="edit(null,-1)">Add ingredient</button><button class="go" onclick="addDish()">Add to Feast</button><button onclick="draft=null;render()">Back to edit</button></div>`;
  else{h+=['Paste Recipe','From a Photo','Speak / Type'].map((l,n)=>`<p><button class="go" onclick="mode=${n+1};render()">${l}</button></p>`).join('');
   if(mode)h+=(mode==2?'<p>1. Open your photo.<br>2. Press and hold the words, then tap Copy.<br>3. Paste below.</p>':mode==3?'<p>Tap the box, then the microphone on your keyboard. Say: “6 cloves of garlic, 2 tbsp olive oil, 1 lemon”.</p>':'<p>Paste the ingredients below.</p>')+`<textarea id="txt" aria-label="Ingredients"></textarea><button class="go" onclick="review()">Check Ingredients</button>`}
  const ds=Object.entries(s.dishes);if(!ds.length&&!draft)h+='<p>No dishes yet.</p><button onclick="sample()">Load sample dinner</button>';
  return h+ds.map(([id,d])=>`<div class="card"><h2>${esc(d.name)}</h2><small>Added by ${esc(d.by)}</small><div class="row"><button onclick="serv('${id}',${d.cur-1})" aria-label="Fewer servings">−</button><span class="grow" style="text-align:center">${d.cur} servings</span><button onclick="serv('${id}',${d.cur+1})" aria-label="More servings">+</button></div>
- <details ${openDish[id]?'open':''} ontoggle="openDish['${id}']=this.open"><summary>Ingredients</summary>${d.items.map((i,n)=>`<div class="row"><span class="grow">${i.q==null?'':fmt(i.q*d.cur/d.servings)} ${esc(i.unit+' '+i.name)}</span><button onclick="send({t:'items',dish:'${id}',drop:${n}})">Remove</button></div>`).join('')}<button onclick="if(confirm('Delete this dish?'))send({t:'del',dish:'${id}'})">Delete dish</button></details></div>`).join('')}
+ <details ${openDish[id]?'open':''} ontoggle="openDish['${id}']=this.open"><summary>Ingredients</summary>${d.items.map((i,n)=>`<div class="row"><span class="grow">${i.q==null?'':fmt(i.q*d.cur/d.servings)} ${esc(i.unit+' '+i.name)}</span><button onclick="edit('${id}',${n})">Edit</button><button onclick="send({t:'items',dish:'${id}',drop:${n}})">Remove</button></div>`).join('')}<button onclick="edit('${id}',-1)">Add ingredient</button> <button onclick="rename('${id}')">Rename dish</button> <button onclick="if(confirm('Delete this dish?'))send({t:'del',dish:'${id}'})">Delete dish</button></details></div>`).join('')}
 function review(){const items=$('#txt').value.split(/[\n;,]+/).map(parse).filter(Boolean);if(!items.length)return alert('Please add at least one ingredient.');draft={name:'New dish',servings:4,items};render()}
 function addDish(){if(!draft.items.length||draft.servings<1)return alert('Add an ingredient and at least 1 serving.');const d=draft;draft=null;mode='';send({t:'dish',name:d.name,servings:d.servings,items:d.items})}
 function serv(id,n){if(n>0)send({t:'serv',dish:id,n})}
@@ -115,6 +120,13 @@ function shopView(s){const all=list(s),row=x=>{const [c,l]=!x.left?['ok',x.bough
  ['Produce','Meat & Seafood','Dairy & Eggs','Pantry & Spices','Bakery & Other'].map(a=>group(a,all.filter(x=>x.left&&x.aisle==a),1)).join('')+
  group('Bought',all.filter(x=>!x.left&&x.bought))+group('In Pantry',all.filter(x=>!x.left&&!x.bought))}
 
+let ed;
+function rename(id){const name=(prompt('Dish name',state().dishes[id].name)||'').trim();if(name)send({t:'rename',dish:id,name})}
+function edit(dish,i){const d=dish?state().dishes[dish]:null,f=d?d.cur/d.servings:1,it=i<0?{q:null,unit:'',name:''}:(d?d.items:draft.items)[i];ed={dish,i,f};
+ const el=$('#sheet');el.hidden=false;el.innerHTML=`<h2>${i<0?'Add':'Edit'} ingredient</h2>Amount<input id="eq" type="number" step="any" inputmode="decimal" value="${it.q==null?'':fmt(it.q*f)}">Unit<select id="eu" style="width:100%;min-height:48px;font:inherit">${['',...Object.keys(UNITS)].map(u=>`<option value="${u}" ${u==it.unit?'selected':''}>${u||'(no unit)'}</option>`).join('')}</select>Name<input id="en" value="${esc(it.name)}"><button class="go" onclick="saveItem()">Save</button><button style="width:100%" onclick="$('#sheet').hidden=true">Cancel</button>`}
+function saveItem(){const name=$('#en').value.trim().toLowerCase().split(' ').map((w,i,a)=>i==a.length-1?single(w):w).join(' ');if(!name)return alert('Please enter a name.');
+ const q=$('#eq').value===''?null:+$('#eq').value/ed.f,item={name,q,unit:$('#eu').value,aisle:aisle(name)};$('#sheet').hidden=true;
+ if(ed.dish)send({t:'items',dish:ed.dish,...(ed.i<0?{add:item}:{i:ed.i,item})});else{if(ed.i<0)draft.items.push(item);else draft.items[ed.i]=item;render()}}
 let cur,n;
 function sheet(k){cur=list(state()).find(x=>x.k==k);n=cur.left;draw()}
 function draw(){const x=cur,el=$('#sheet');el.hidden=false;
@@ -123,7 +135,7 @@ function draw(){const x=cur,el=$('#sheet');el.hidden=false;
  <div class="row"><button onclick="n=Math.max(0,n-1);draw()">−</button><input class="grow" type="number" inputmode="decimal" aria-label="Amount" value="${n}" oninput="n=+this.value;$('#mark').textContent='Mark '+n+' Bought'"><button onclick="n=Math.min(cur.left,n+1);draw()">+</button></div>`)+
  `<button class="go" id="mark" onclick="mark('buy')">Mark ${x.asNeeded?'as':n} Bought</button><button class="go" style="background:#555;border-color:#555" onclick="mark('pantry')">Move to In Pantry</button>`:'')+
  (x.bought||x.have?'<button style="width:100%" onclick="undoLast()">Undo last change</button>':'')+'<button style="width:100%" onclick="$(\'#sheet\').hidden=true">Close</button>'}
-function mark(t){const q=Math.min(n,cur.left);if(!(q>0))return;$('#sheet').hidden=true;const id=send({t,k:cur.k,q});if(id)toast(id)}
+function mark(t){const q=Math.min(n,cur.left);if(!(q>0))return;$('#sheet').hidden=true;const id=send({t,k:cur.k,q,u:cur.unit});if(id)toast(id)}
 function undoLast(){const s=state(),last=[...(s.buys[cur.k]||[]),...(s.pantry[cur.k]||[])].sort((a,b)=>ops.findIndex(o=>o.id==a.id)-ops.findIndex(o=>o.id==b.id)).at(-1);$('#sheet').hidden=true;send({t:'void',ref:last.id})}
 let timer;function toast(ref){const t=$('#toast');t.hidden=false;t.innerHTML='<span class="grow">Saved</span><button>Undo</button>';t.lastChild.onclick=()=>{t.hidden=true;send({t:'void',ref})};clearTimeout(timer);timer=setTimeout(()=>t.hidden=true,5000)}
 
